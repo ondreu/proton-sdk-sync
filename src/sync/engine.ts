@@ -264,6 +264,11 @@ export class SyncEngine {
     /** Deletions held for a decision; see {@link holdMassDelete}. */
     private massDelete: MassDeleteHold | null = null;
     /**
+     * Recorded paths that were out of scope and are in scope again since the
+     * settings changed; see {@link retireReturning}.
+     */
+    private readonly returning = new Set<string>();
+    /**
      * Paths incremental passes found to be deleting from Drive, counted
      * together for one poll window: a folder evicted file by file arrives as a
      * batch at a time, and none of them is over the threshold on its own. Kept
@@ -592,12 +597,64 @@ export class SyncEngine {
         this.scopeKey = scopeKey;
 
         this.settings = settings;
+        const previous = this.filter;
         this.filter = this.createFilter(settings);
+        if (scopeChanged) {
+            for (const record of this.state.entries()) {
+                if (
+                    previous.isExcludedWithAncestors(record.path) &&
+                    !this.filter.isExcludedWithAncestors(record.path)
+                ) {
+                    this.returning.add(record.path);
+                }
+            }
+        }
         this.batcher.setDelay(settings.uploadDebounceMs);
         this.resolver = this.drive ? this.createResolver(this.drive, settings.conflictPolicy) : null;
 
         if (this.running && scopeChanged && !this.paused) {
             void this.syncNow();
+        }
+    }
+
+    /**
+     * Forget records of paths that came back into scope with nothing in the
+     * vault to show for them.
+     *
+     * While a folder is excluded this device does not watch it, so a file that
+     * went from it meanwhile — removed by hand to save space, say — was
+     * never a deletion to carry to Drive. Its
+     * record would say otherwise the moment the folder is included again:
+     * synced before, gone now. Without the record the file is simply one Drive
+     * has and the vault does not, and it is downloaded.
+     *
+     * Runs at the start of every pass, before anything reads the records.
+     */
+    private async retireReturning(): Promise<void> {
+        if (this.returning.size === 0) {
+            return;
+        }
+        const paths = [...this.returning];
+        this.returning.clear();
+        let retired = 0;
+        for (const path of paths) {
+            if (this.state.get(path) === undefined || this.filter.isExcludedWithAncestors(path)) {
+                continue;
+            }
+            let present = false;
+            try {
+                present = await this.vault.exists(path);
+            } catch {
+                // Cannot tell. Forgetting the record costs a download or a
+                // conflict copy at worst; keeping it could trash the file.
+            }
+            if (!present) {
+                this.state.delete(path);
+                retired++;
+            }
+        }
+        if (retired > 0) {
+            this.logger.info(`${retired} item(s) in folders synced again are not in the vault; they will be downloaded`);
         }
     }
 
@@ -909,6 +966,7 @@ export class SyncEngine {
 
         this.setStatus('syncing');
         try {
+            await this.retireReturning();
             this.adoptingSettings = this.state.paths().length === 0 ? [] : null;
 
             // Where the event feed stands, taken before the listing, so that
@@ -1197,6 +1255,7 @@ export class SyncEngine {
             return;
         }
 
+        await this.retireReturning();
         paths = await this.cases.settleIn(paths);
 
         this.setStatus('syncing');

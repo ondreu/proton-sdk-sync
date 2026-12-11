@@ -3241,3 +3241,70 @@ describe('SyncEngine — a one-sided conflict policy that still keeps the loser'
     });
 });
 
+
+describe('SyncEngine — a folder taken out of scope and brought back', () => {
+    async function syncedArchive() {
+        const vault = new MemoryVault();
+        vault.write('Archive/a.md', 'A');
+        vault.write('Archive/Deep/b.md', 'B');
+        vault.write('note.md', 'stays');
+        const made = await setup({ vault });
+        await made.settled();
+        assert.deepEqual(made.drive.notePaths(), ['Archive/Deep/b.md', 'Archive/a.md', 'note.md']);
+        const setExcludes = async (patterns: string[]) => {
+            made.settings.excludePatterns = patterns;
+            made.engine.updateSettings(made.settings);
+            await made.settled();
+        };
+        return { ...made, setExcludes };
+    }
+
+    it('leaves Drive and the vault alone when a synced folder is excluded', async () => {
+        const { vault, drive, engine, setExcludes } = await syncedArchive();
+        await setExcludes(['Archive/']);
+        await engine.syncNow();
+
+        assert.deepEqual(drive.notePaths(), ['Archive/Deep/b.md', 'Archive/a.md', 'note.md']);
+        assert.equal(drive.at('Archive/a.md')?.trashed, false);
+        assert.deepEqual(vault.notePaths(), ['Archive/Deep/b.md', 'Archive/a.md', 'note.md']);
+    });
+
+    it('downloads files again instead of trashing them when the local copies went while excluded', async () => {
+        const { vault, drive, engine, setExcludes } = await syncedArchive();
+        await setExcludes(['Archive/']);
+
+        // Deleted by hand, in a file manager, while the folder was out of scope.
+        vault.remove('Archive');
+        await engine.syncNow();
+
+        await setExcludes([]);
+        await engine.syncNow();
+
+        assert.equal(drive.at('Archive/a.md')?.trashed, false, 'still on Drive');
+        assert.equal(drive.at('Archive/Deep/b.md')?.trashed, false, 'still on Drive');
+        assert.equal(drive.at('Archive/Deep')?.trashed, false, 'the folder too');
+        assert.equal(vault.read('Archive/a.md'), 'A', 'and back in the vault');
+        assert.equal(vault.read('Archive/Deep/b.md'), 'B');
+    });
+
+    it('follows a Drive edit made while the folder was excluded, without a conflict', async () => {
+        const { vault, drive, conflicts, setExcludes } = await syncedArchive();
+        await setExcludes(['Archive/']);
+        drive.put('Archive/a.md', 'A, edited elsewhere');
+        await setExcludes([]);
+
+        assert.equal(vault.read('Archive/a.md'), 'A, edited elsewhere');
+        assert.deepEqual(conflicts, []);
+        assert.deepEqual(vault.notePaths(), ['Archive/Deep/b.md', 'Archive/a.md', 'note.md']);
+    });
+
+    it('uploads a local edit made while the folder was excluded once it is back', async () => {
+        const { vault, drive, conflicts, setExcludes } = await syncedArchive();
+        await setExcludes(['Archive/']);
+        vault.write('Archive/a.md', 'A, edited here');
+        await setExcludes([]);
+
+        assert.equal(drive.text('Archive/a.md'), 'A, edited here');
+        assert.deepEqual(conflicts, []);
+    });
+});
