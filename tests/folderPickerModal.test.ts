@@ -134,3 +134,57 @@ describe('FolderPickerModal — unreadable sharing metadata (#13)', () => {
         assert.equal(chosen.length, 1);
     });
 });
+
+describe('FolderPickerModal — going back', () => {
+    function browsing() {
+        const made = picker(MemberRole.Admin, false, true);
+        let renders = 0;
+        made.modal['render'] = () => {
+            renders++;
+        };
+        return { ...made, renders: () => renders };
+    }
+    const MY_FILES = { kind: 'folder', uid: VOLUME_ROOT, name: 'My files' } as const;
+    const VAULT = { kind: 'folder', uid: SYNC_ROOT, name: 'Vault' } as const;
+
+    it('goes from a folder back to the one above it, and from there to the starting places', async () => {
+        const { modal } = browsing();
+        modal['stack'].push(MY_FILES, VAULT);
+        await modal['load']();
+
+        modal['up']();
+        assert.deepEqual(modal['stack'], [MY_FILES]);
+        modal['up']();
+        assert.deepEqual(modal['stack'], []);
+        assert.equal(modal['loading'], false);
+    });
+
+    it('can go back while a folder is still loading, and drops that folder’s list when it arrives', async () => {
+        const { modal, renders } = browsing();
+        modal['stack'].push(MY_FILES);
+        const loading = modal['load']();
+        assert.equal(modal['loading'], true);
+
+        modal['up']();
+        assert.equal(modal['loading'], false, 'the starting places are shown at once');
+        const shown = renders();
+        await loading;
+
+        assert.deepEqual(modal['stack'], []);
+        assert.deepEqual(modal['entries'], [], 'the late list is not shown');
+        assert.equal(modal['loading'], false);
+        assert.equal(renders(), shown, 'and nothing is drawn over the starting places');
+    });
+
+    it('shows the list of the folder the user ended up in, not one opened on the way', async () => {
+        const { modal } = browsing();
+        modal['stack'].push(MY_FILES, VAULT);
+        const first = modal['load']();
+        modal['stack'].pop();
+        const second = modal['load']();
+        await Promise.all([first, second]);
+
+        assert.deepEqual(modal['stack'], [MY_FILES]);
+        assert.deepEqual(modal['entries'].map((entry) => entry.name), ['Vault']);
+    });
+});

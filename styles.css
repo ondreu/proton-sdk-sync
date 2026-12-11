@@ -25,6 +25,30 @@
 
 /* Folder picker */
 
+/* The Drive folder browser: Back and the current folder stay at the top while
+   the list scrolls under them. */
+.proton-sdk-sync-drive-header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background-color: var(--modal-background, var(--background-primary));
+    /* Room under the button, so the row scrolling past does not show against it. */
+    padding-bottom: var(--size-4-2);
+    border-bottom: var(--border-width) solid var(--background-modifier-border);
+}
+
+.proton-sdk-sync-drive-header .setting-item {
+    border-top: none;
+}
+
+button.proton-sdk-sync-drive-back {
+    min-width: 96px;
+}
+
+.is-mobile button.proton-sdk-sync-drive-back {
+    min-height: 44px;
+}
+
 .proton-sdk-sync-breadcrumb {
     color: var(--text-muted);
     font-size: var(--font-ui-small);

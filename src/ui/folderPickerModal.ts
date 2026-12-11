@@ -1,6 +1,7 @@
 import { App, Modal, Notice, Setting } from 'obsidian';
 import { MemberRole, NodeType, type NodeEntity, type ProtonDriveClient } from '@protontech/drive-sdk';
 
+import { addButtonIcon } from './buttonIcon';
 import { accessRole, canWrite, iterateChildNodes, resolveNodes, sharedWithOthers } from '../sync/drive';
 import type { Logger } from '../util/logger';
 
@@ -47,6 +48,8 @@ export class FolderPickerModal extends Modal {
     private failed = false;
     /** A create is on its way to Drive: a second press must not make a second folder. */
     private creating = false;
+    /** Counts listings asked for, so one that answers after the user moved on is dropped. */
+    private listing = 0;
     private myFiles: NodeEntity | null = null;
 
     constructor(
@@ -100,6 +103,9 @@ export class FolderPickerModal extends Modal {
     private up(): void {
         this.stack.pop();
         if (this.stack.length === 0) {
+            // Whatever was loading belongs to the folder just left.
+            this.listing++;
+            this.loading = false;
             this.render();
             return;
         }
@@ -115,6 +121,9 @@ export class FolderPickerModal extends Modal {
         this.failed = false;
         this.render();
 
+        // Back is offered while a folder loads, so its listing can arrive
+        // after the user has left it; only the latest one is shown.
+        const listing = ++this.listing;
         const entries: Entry[] = [];
         try {
             if (level.kind === 'shared-list') {
@@ -126,15 +135,23 @@ export class FolderPickerModal extends Modal {
                     }
                 }
             }
+            if (listing !== this.listing) {
+                return;
+            }
             entries.sort((a, b) => a.name.localeCompare(b.name));
             this.entries = entries;
         } catch (error) {
+            if (listing !== this.listing) {
+                return;
+            }
             new Notice(`Could not list that folder: ${message(error)}`);
             this.entries = [];
             this.failed = true;
         } finally {
-            this.loading = false;
-            this.render();
+            if (listing === this.listing) {
+                this.loading = false;
+                this.render();
+            }
         }
     }
 
@@ -170,9 +187,14 @@ export class FolderPickerModal extends Modal {
             return;
         }
 
-        contentEl.createEl('p', {
-            cls: 'proton-sdk-sync-breadcrumb',
-            text: this.currentPath,
+        // Back and the folder's name stay in view while the list scrolls, and
+        // Back is there while a folder loads, so a wrong tap is undone at once.
+        const parent = this.stack.length > 1 ? this.stack[this.stack.length - 2].name : 'Drive';
+        const header = contentEl.createDiv({ cls: 'proton-sdk-sync-drive-header' });
+        new Setting(header).setName(this.currentPath).addButton((button) => {
+            button.setButtonText('Back').setTooltip(`Back to ${parent}`).onClick(() => this.up());
+            addButtonIcon(button, 'arrow-left');
+            button.buttonEl.addClass('proton-sdk-sync-drive-back');
         });
 
         if (this.loading) {
@@ -180,9 +202,53 @@ export class FolderPickerModal extends Modal {
             return;
         }
 
-        new Setting(contentEl).setName('..').setDesc('Go up').addButton((button) =>
-            button.setButtonText('Open').onClick(() => this.up()),
-        );
+        // What can be done with this folder comes before its subfolders: at
+        // the end of a long list it sat under the phone's keyboard, where the
+        // name of a new folder could not be seen while typing it.
+        const current = this.current;
+        if (current?.kind === 'folder') {
+            new Setting(contentEl).addButton((button) =>
+                button
+                    .setButtonText(`Use "${current.name}"`)
+                    .setCta()
+                    .onClick(() => void this.choose(current.uid, this.currentPath)),
+            );
+
+            new Setting(contentEl)
+                .setName('New subfolder')
+                .setDesc('Create a folder here and use it for this vault.')
+                .addText((text) => {
+                    text.setPlaceholder('Obsidian vault');
+                    text.inputEl.addEventListener('keydown', (event) => {
+                        if (event.key === 'Enter') {
+                            void this.createAndChoose(text.getValue());
+                        }
+                    });
+                    // Once the keyboard has opened, bring the field back into view.
+                    text.inputEl.addEventListener('focus', () => {
+                        window.setTimeout(() => text.inputEl.scrollIntoView({ block: 'center' }), 300);
+                    });
+                })
+                .addButton((button) =>
+                    button.setButtonText('Create').onClick(async () => {
+                        const input = this.contentEl.querySelector<HTMLInputElement>('input[type="text"]');
+                        await this.createAndChoose(input?.value ?? '');
+                    }),
+                );
+        }
+
+        if (this.failed) {
+            contentEl.createEl('p', { text: 'Could not list this folder. Go back and open it again to retry.' });
+        } else if (this.entries.length === 0) {
+            contentEl.createEl('p', {
+                text:
+                    current?.kind === 'folder'
+                        ? 'No subfolders here.'
+                        : 'Nothing is shared with you yet. Folders appear here once you accept the invitation in Proton Drive.',
+            });
+        } else if (current?.kind === 'folder') {
+            contentEl.createEl('p', { cls: 'proton-sdk-sync-muted', text: 'Or open a subfolder:' });
+        }
 
         for (const entry of this.entries) {
             const row = new Setting(contentEl).setName(entry.name);
@@ -193,48 +259,6 @@ export class FolderPickerModal extends Modal {
                 button.setButtonText('Open').onClick(() => this.enter({ kind: 'folder', uid: entry.uid, name: entry.name })),
             );
         }
-
-        const current = this.current;
-        if (this.failed) {
-            contentEl.createEl('p', { text: 'Could not list this folder. Go up and open it again to retry.' });
-        }
-        if (current?.kind !== 'folder') {
-            if (this.entries.length === 0 && !this.failed) {
-                contentEl.createEl('p', {
-                    text: 'Nothing is shared with you yet. Folders appear here once you accept the invitation in Proton Drive.',
-                });
-            }
-            return;
-        }
-
-        if (this.entries.length === 0 && !this.failed) {
-            contentEl.createEl('p', { text: 'No subfolders here.' });
-        }
-
-        new Setting(contentEl)
-            .setName('New subfolder')
-            .setDesc('Create a folder here and use it for this vault.')
-            .addText((text) => {
-                text.setPlaceholder('Obsidian vault');
-                text.inputEl.addEventListener('keydown', (event) => {
-                    if (event.key === 'Enter') {
-                        void this.createAndChoose(text.getValue());
-                    }
-                });
-            })
-            .addButton((button) =>
-                button.setButtonText('Create').onClick(async () => {
-                    const input = this.contentEl.querySelector<HTMLInputElement>('input[type="text"]');
-                    await this.createAndChoose(input?.value ?? '');
-                }),
-            );
-
-        new Setting(contentEl).addButton((button) =>
-            button
-                .setButtonText(`Use "${current.name}"`)
-                .setCta()
-                .onClick(() => void this.choose(current.uid, this.currentPath)),
-        );
     }
 
     private renderPlaces(): void {
