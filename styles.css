@@ -866,3 +866,119 @@ button.proton-sdk-sync-version:hover {
 .pss-conflict-record .setting-item-control button.mod-destructive:hover {
     background: var(--background-modifier-error);
 }
+
+/* The vault folder tree: which folders this device syncs. One row per folder,
+   indented by depth, with the file count pushed to the far edge. */
+
+.proton-sdk-sync-folders-search {
+    width: 100%;
+    margin-bottom: var(--size-4-2);
+}
+
+.proton-sdk-sync-folders-tree {
+    max-height: 50vh;
+    overflow-x: hidden;
+    overflow-y: auto;
+    border: var(--border-width) solid var(--background-modifier-border);
+    border-radius: var(--radius-m);
+    padding: var(--size-4-1);
+}
+
+.proton-sdk-sync-folders-row {
+    display: flex;
+    align-items: center;
+    gap: var(--size-4-1);
+    min-height: 32px;
+    padding-inline-start: calc(var(--proton-sdk-sync-depth, 0) * var(--size-4-5));
+    padding-inline-end: var(--size-4-2);
+    border-radius: var(--radius-s);
+}
+
+.proton-sdk-sync-folders-row:hover {
+    background-color: var(--background-modifier-hover);
+}
+
+.proton-sdk-sync-folders-row.is-match .proton-sdk-sync-folders-name {
+    font-weight: var(--font-semibold);
+}
+
+.proton-sdk-sync-folders-toggle {
+    flex: 0 0 28px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+}
+
+.proton-sdk-sync-folders-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--size-4-2);
+    align-self: stretch;
+    cursor: pointer;
+}
+
+.proton-sdk-sync-folders-label input[type='checkbox'] {
+    flex: 0 0 auto;
+    margin: 0;
+}
+
+.proton-sdk-sync-folders-label input[type='checkbox']:disabled,
+.proton-sdk-sync-folders-label:has(input:disabled) {
+    cursor: not-allowed;
+}
+
+.proton-sdk-sync-folders-label:has(input:disabled) .proton-sdk-sync-folders-name {
+    color: var(--text-faint);
+}
+
+.proton-sdk-sync-folders-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.proton-sdk-sync-folders-detail {
+    flex: 0 0 auto;
+    color: var(--text-muted);
+    font-size: var(--font-ui-smaller);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.proton-sdk-sync-folders-empty {
+    margin: var(--size-4-3);
+    color: var(--text-muted);
+}
+
+.proton-sdk-sync-folders-summary {
+    margin: var(--size-4-3) 0 0;
+    font-weight: var(--font-semibold);
+}
+
+/* A finger needs more than a mouse pointer does, and a narrow screen less
+   indentation, so a deep folder still has room for its name. */
+.is-mobile .proton-sdk-sync-folders-row {
+    min-height: 44px;
+}
+
+.is-mobile .proton-sdk-sync-folders-toggle {
+    flex-basis: 44px;
+    width: 44px;
+    height: 44px;
+}
+
+.is-phone .proton-sdk-sync-folders-tree {
+    max-height: 45vh;
+}
+
+.is-phone .proton-sdk-sync-folders-row {
+    padding-inline-start: calc(var(--proton-sdk-sync-depth, 0) * var(--size-4-3));
+    padding-inline-end: var(--size-4-1);
+}
