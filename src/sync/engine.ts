@@ -22,6 +22,7 @@ import { DriveIO, sharedWithOthers, type NodeLocation, type RemoteTree, type Sha
 import {
     basename,
     conflictCopyPath,
+    isVaultPath,
     isWithin,
     joinPath,
     PathFilter,
@@ -263,6 +264,11 @@ export class SyncEngine {
     private starting: Promise<void> | null = null;
     /** Deletions held for a decision; see {@link holdMassDelete}. */
     private massDelete: MassDeleteHold | null = null;
+    /**
+     * Recorded paths that were out of scope and are in scope again since the
+     * settings changed; see {@link retireReturning}.
+     */
+    private readonly returning = new Set<string>();
     /**
      * Paths incremental passes found to be deleting from Drive, counted
      * together for one poll window: a folder evicted file by file arrives as a
@@ -592,13 +598,165 @@ export class SyncEngine {
         this.scopeKey = scopeKey;
 
         this.settings = settings;
+        const previous = this.filter;
         this.filter = this.createFilter(settings);
+        if (scopeChanged) {
+            for (const record of this.state.entries()) {
+                if (
+                    previous.isExcludedWithAncestors(record.path) &&
+                    !this.filter.isExcludedWithAncestors(record.path)
+                ) {
+                    this.returning.add(record.path);
+                }
+            }
+        }
         this.batcher.setDelay(settings.uploadDebounceMs);
         this.resolver = this.drive ? this.createResolver(this.drive, settings.conflictPolicy) : null;
 
         if (this.running && scopeChanged && !this.paused) {
             void this.syncNow();
         }
+    }
+
+    /**
+     * Forget records of paths that came back into scope with nothing in the
+     * vault to show for them.
+     *
+     * While a folder is excluded this device does not watch it, so a file that
+     * went from it meanwhile — removed to save space, by hand or through
+     * {@link removeLocalCopies} — was never a deletion to carry to Drive. Its
+     * record would say otherwise the moment the folder is included again:
+     * synced before, gone now. Without the record the file is simply one Drive
+     * has and the vault does not, and it is downloaded.
+     *
+     * Runs at the start of every pass, before anything reads the records.
+     */
+    private async retireReturning(): Promise<void> {
+        if (this.returning.size === 0) {
+            return;
+        }
+        const paths = [...this.returning];
+        this.returning.clear();
+        let retired = 0;
+        for (const path of paths) {
+            if (this.state.get(path) === undefined || this.filter.isExcludedWithAncestors(path)) {
+                continue;
+            }
+            let present = false;
+            try {
+                present = await this.vault.exists(path);
+            } catch {
+                // Cannot tell. Forgetting the record costs a download or a
+                // conflict copy at worst; keeping it could trash the file.
+            }
+            if (!present) {
+                this.state.delete(path);
+                retired++;
+            }
+        }
+        if (retired > 0) {
+            this.logger.info(`${retired} item(s) in folders synced again are not in the vault; they will be downloaded`);
+        }
+    }
+
+    /**
+     * Remove this device's copies of folders it no longer syncs, to free the
+     * space. Drive and every other device keep theirs: the folders are out of
+     * scope here, so nothing about them is carried anywhere.
+     *
+     * A folder that is still in scope is refused, since removing its files
+     * would be a deletion the next pass carries to Drive. Within an excluded
+     * folder, only a file whose content is exactly what was last synced is
+     * removed. One edited here since, or never uploaded, may exist nowhere
+     * else and stays; so does one that cannot be read. Removed files go where
+     * the user's deleted files go.
+     *
+     * Resolves to zero counts when the engine is not running.
+     */
+    async removeLocalCopies(folders: string[]): Promise<{ removed: number; kept: number }> {
+        const result = { removed: 0, kept: 0 };
+        await this.enqueue(async () => {
+            for (const folder of folders) {
+                if (folder === '' || !isVaultPath(folder) || !this.filter.isExcludedWithAncestors(folder)) {
+                    this.logger.warn(`Not removing local copies of "${folder}": it is not an excluded folder`);
+                    continue;
+                }
+                try {
+                    await this.removeLocalCopiesIn(folder, result);
+                } catch (error) {
+                    this.noteItemFailure(folder, error, 'Could not remove the local copies in');
+                }
+            }
+            await this.state.flush();
+            this.report();
+        });
+        return result;
+    }
+
+    private async removeLocalCopiesIn(folder: string, result: { removed: number; kept: number }): Promise<void> {
+        const recorded = this.state.entries().filter((record) => isWithin(record.path, folder));
+        if (!(await this.vault.exists(folder))) {
+            for (const record of recorded) {
+                this.state.delete(record.path);
+            }
+            return;
+        }
+
+        const listing = await this.vault.list(() => true, folder);
+        const removable: string[] = [];
+        let kept = 0;
+        for (const path of listing.files) {
+            const base = this.state.get(path)?.base;
+            if (base === undefined) {
+                // Never synced from here: this may be the only copy.
+                kept++;
+                continue;
+            }
+            try {
+                const local = await this.vault.getState(path, base);
+                if (local === undefined || local.hash === base.hash) {
+                    removable.push(path);
+                } else {
+                    kept++;
+                }
+            } catch {
+                // Too large to read here, or unreadable: it cannot be shown
+                // to match Drive, so it stays.
+                kept++;
+            }
+        }
+
+        if (kept === 0) {
+            // Everything in it is on Drive: the folder goes as one item.
+            await this.vault.trash(folder);
+        } else {
+            for (const path of removable) {
+                if (await this.vault.exists(path)) {
+                    await this.vault.trash(path);
+                }
+            }
+            // Deepest first, so a folder emptied by the one below it goes too.
+            for (const sub of [...listing.folders].sort((a, b) => byDepth(b, a))) {
+                if ((await this.vault.exists(sub)) && !(await this.vault.hasFiles(sub))) {
+                    await this.vault.trash(sub);
+                }
+            }
+        }
+        result.removed += removable.length;
+        result.kept += kept;
+
+        // The records of what is gone go with it, so that including the
+        // folder again downloads it. A kept file keeps its record: its edit
+        // then goes up as an edit, not as a second file.
+        for (const record of recorded) {
+            if (!(await this.vault.exists(record.path))) {
+                this.state.delete(record.path);
+            }
+        }
+        this.logger.info(
+            `Removed ${removable.length} local file(s) of "${folder}", which this device no longer syncs` +
+                (kept > 0 ? `; kept ${kept} that Drive does not have as they are here` : ''),
+        );
     }
 
     /**
@@ -909,6 +1067,7 @@ export class SyncEngine {
 
         this.setStatus('syncing');
         try {
+            await this.retireReturning();
             this.adoptingSettings = this.state.paths().length === 0 ? [] : null;
 
             // Where the event feed stands, taken before the listing, so that
@@ -1185,6 +1344,10 @@ export class SyncEngine {
             return;
         }
         const generation = this.generation;
+        // First, before any way out of this pass: it needs only the vault, so
+        // a batch held for the network or for a missing folder cannot leave
+        // the stale records behind for a later one.
+        await this.retireReturning();
         if (this.folderMissing !== null) {
             // The full sync that runs once the folder is back covers these.
             return;

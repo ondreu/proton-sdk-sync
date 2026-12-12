@@ -54,8 +54,11 @@ On top of that codebase, the fork adds:
   people, plugin code always stays local.
 - **Version history.** Look at earlier versions of a note on Drive, compare
   them with what you have, and restore one.
-- **Selective sync.** Exclude paths by glob, skip large files, and hold syncing
-  on cellular data on mobile.
+- **Selective sync.** Choose which folders each device syncs by ticking them
+  in a folder tree, exclude paths by glob, skip large files, and hold syncing
+  on cellular data on mobile. A folder left out on one device stays on Drive
+  and on every other device; its copies on that device can be kept unsynced or
+  removed to free the space.
 - **A guard against mass deletion.** If a large share of the vault disappears
   locally at once — an unmounted card, an evicted cloud folder, a vault cleared
   by something else — the plugin stops and asks before trashing anything on

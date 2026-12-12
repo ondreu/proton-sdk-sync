@@ -3,13 +3,15 @@ import { App, debounce, Notice, Platform, PluginSettingTab, type Setting, type S
 import type ProtonDriveSyncPlugin from '../main';
 import { MIN_POLL_SECONDS } from '../settings';
 import { MAX_SHARE_EXPIRY_DAYS } from '../sync/pdfShare';
-import { checkExcludePatterns, conflictCopyInfo } from '../sync/paths';
+import { describeSkipped, excludedTotals, folderTotals, splitExcludePatterns } from '../sync/folderSelection';
+import { checkExcludePatterns, conflictCopyInfo, PathFilter } from '../sync/paths';
 import type { ConflictPolicy } from '../sync/types';
 import { setLogShowsNames, type LogLevel } from '../util/logger';
 import { ConflictsModal } from './conflictsModal';
 import { ConfirmModal } from './confirmModal';
 import { FolderPickerModal } from './folderPickerModal';
 import { SignInModal } from './signInModal';
+import { VaultFolderModal } from './vaultFolderModal';
 import { getRuntime } from '../runtime';
 
 export const CONFLICT_POLICIES: Record<ConflictPolicy, string> = {
@@ -480,10 +482,21 @@ export class ProtonDriveSyncSettingsTab extends PluginSettingTab {
                     control: { type: 'toggle', key: 'syncPluginSettings' },
                 },
                 {
+                    name: 'Folders on this device',
+                    desc: this.foldersSummary(),
+                    aliases: ['selective sync', 'choose folders', 'folder picker', 'exclude folders'],
+                    render: (setting) => {
+                        setting.addButton((button) =>
+                            button.setButtonText('Choose folders').onClick(() => this.chooseFolders()),
+                        );
+                    },
+                },
+                {
                     name: 'Exclude',
                     desc:
                         'One glob per line, matched against vault-relative paths. ' +
-                        'For example: Private/ or **/*.pdf',
+                        'For example: Private/ or **/*.pdf. Folders left out above are listed here too, ' +
+                        'as lines like Archive/.',
                     aliases: ['ignore', 'glob'],
                     control: {
                         type: 'textarea',
@@ -521,6 +534,53 @@ export class ProtonDriveSyncSettingsTab extends PluginSettingTab {
                 },
             ],
         };
+    }
+
+    /** Every file in the vault that Obsidian indexes, with its size. */
+    private vaultFiles(): { path: string; size: number }[] {
+        return this.app.vault.getFiles().map((file) => ({ path: file.path, size: file.stat.size }));
+    }
+
+    private foldersSummary(): string {
+        const { folders } = splitExcludePatterns(this.plugin.settings.excludePatterns);
+        const summary = describeSkipped(excludedTotals(folders, folderTotals(this.vaultFiles())));
+        return `${summary} Leaving a folder out here never deletes it on Drive or on your other devices.`;
+    }
+
+    /**
+     * Open the folder tree. It edits the exclusion list below it, so a typed
+     * change still waiting for its pause is saved first, and the tree starts
+     * from what the text box shows.
+     */
+    private chooseFolders(): void {
+        const settings = this.plugin.settings;
+        const configDir = this.app.vault.configDir;
+        const folders = this.app.vault.getAllFolders(false).map((folder) => folder.path);
+        // What is left out by anything other than a plain folder line: those
+        // folders are shown, but a tick cannot bring them back.
+        const others = new PathFilter(
+            splitExcludePatterns(settings.excludePatterns).advanced,
+            settings.syncObsidianConfig,
+            configDir,
+            this.plugin.manifest.dir ?? `${configDir}/plugins/${this.plugin.manifest.id}`,
+            settings.remoteFolderSharedBy !== null,
+            Platform.isWin || Platform.isMacOS || Platform.isIosApp,
+            { code: settings.syncPluginCode, settings: settings.syncPluginSettings },
+        );
+        const engine = getRuntime().engine;
+        new VaultFolderModal(this.app, {
+            folders,
+            files: this.vaultFiles(),
+            patterns: settings.excludePatterns,
+            locked: folders.filter((folder) => others.isExcluded(folder)),
+            canRemove: engine.isConnected(),
+            save: async (patterns) => {
+                this.plugin.settings.excludePatterns = patterns;
+                await this.plugin.saveSettings();
+                this.update();
+            },
+            removeLocalCopies: (leaving) => engine.removeLocalCopies(leaving),
+        }).open();
     }
 
     // -- mobile ------------------------------------------------------------
