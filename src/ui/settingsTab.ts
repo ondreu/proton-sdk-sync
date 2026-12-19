@@ -567,16 +567,19 @@ export class ProtonDriveSyncSettingsTab extends PluginSettingTab {
             Platform.isWin || Platform.isMacOS || Platform.isIosApp,
             { code: settings.syncPluginCode, settings: settings.syncPluginSettings },
         );
+        const engine = getRuntime().engine;
         new VaultFolderModal(this.app, {
             folders,
             files: this.vaultFiles(),
             patterns: settings.excludePatterns,
             locked: folders.filter((folder) => others.isExcluded(folder)),
+            canRemove: engine.isConnected(),
             save: async (patterns) => {
                 this.plugin.settings.excludePatterns = patterns;
                 await this.plugin.saveSettings();
                 this.update();
             },
+            removeLocalCopies: (leaving) => engine.removeLocalCopies(leaving),
         }).open();
     }
 

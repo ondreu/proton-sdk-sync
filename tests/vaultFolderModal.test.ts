@@ -14,14 +14,21 @@ const FILES = [
 function picker(overrides: Partial<VaultFolderOptions> = {}) {
     const calls: string[] = [];
     const saved: string[][] = [];
+    const removed: string[][] = [];
     const modal = new VaultFolderModal({} as App, {
         folders: FOLDERS,
         files: FILES,
         patterns: ['**/*.pdf', 'Work/'],
         locked: [],
+        canRemove: true,
         save: async (patterns) => {
             calls.push('save');
             saved.push(patterns);
+        },
+        removeLocalCopies: async (folders) => {
+            calls.push('remove');
+            removed.push(folders);
+            return { removed: folders.length, kept: 0 };
         },
         ...overrides,
     });
@@ -29,14 +36,14 @@ function picker(overrides: Partial<VaultFolderOptions> = {}) {
     modal.close = () => {
         closed = true;
     };
-    return { modal, calls, saved, closed: () => closed };
+    return { modal, calls, saved, removed, closed: () => closed };
 }
 
 describe('VaultFolderModal — saving the ticks', () => {
     it('writes unticked folders as lines and leaves hand-written patterns where they were', async () => {
         const { modal, saved, closed } = picker();
         modal['ticks'].toggle('Archive');
-        await modal['apply']();
+        await modal['apply']([]);
         assert.deepEqual(saved, [['**/*.pdf', 'Work/', 'Archive/']]);
         assert.equal(closed(), true);
     });
@@ -44,7 +51,7 @@ describe('VaultFolderModal — saving the ticks', () => {
     it('removes the line of a folder that is ticked again', async () => {
         const { modal, saved } = picker();
         modal['ticks'].toggle('Work');
-        await modal['apply']();
+        await modal['apply']([]);
         assert.deepEqual(saved, [['**/*.pdf']]);
     });
 
@@ -52,7 +59,7 @@ describe('VaultFolderModal — saving the ticks', () => {
         const { modal, saved } = picker({ patterns: ['Old/**', 'Work/'], locked: ['Old'] });
         modal['ticks'].toggle('Old');
         modal['ticks'].toggle('Daily');
-        await modal['apply']();
+        await modal['apply']([]);
         assert.deepEqual(saved, [['Old/**', 'Work/', 'Daily/']]);
     });
 
@@ -71,15 +78,33 @@ describe('VaultFolderModal — saving the ticks', () => {
     });
 
     it('stays open and keeps the choice when saving fails', async () => {
-        const { modal, closed } = picker({
+        const { modal, closed, removed } = picker({
             save: async () => {
                 throw new Error('disk full');
             },
         });
         modal['ticks'].toggle('Archive');
-        await modal['apply']();
+        await modal['apply'](['Archive']);
         assert.equal(closed(), false);
+        assert.deepEqual(removed, [], 'nothing is removed when the list was not saved');
         assert.deepEqual(modal['ticks'].excludedFolders(), ['Archive', 'Work']);
+    });
+});
+
+describe('VaultFolderModal — the copies on this device', () => {
+    it('removes nothing unless that was chosen', async () => {
+        const { modal, calls } = picker();
+        modal['ticks'].toggle('Archive');
+        await modal['apply']([]);
+        assert.deepEqual(calls, ['save']);
+    });
+
+    it('removes local copies only after the folder is saved as left out', async () => {
+        const { modal, calls, removed } = picker();
+        modal['ticks'].toggle('Archive');
+        await modal['apply'](['Archive']);
+        assert.deepEqual(calls, ['save', 'remove']);
+        assert.deepEqual(removed, [['Archive']]);
     });
 });
 

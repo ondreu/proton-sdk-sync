@@ -22,8 +22,12 @@ export type VaultFolderOptions = {
     patterns: string[];
     /** Folders a hand-written pattern or a built-in rule already leaves out. */
     locked: string[];
+    /** Whether local copies can be removed right now: the sync has to be running to do it safely. */
+    canRemove: boolean;
     /** Store the new exclusion list. */
     save: (patterns: string[]) => Promise<void>;
+    /** Remove this device's copies of these newly left-out folders; see `SyncEngine.removeLocalCopies`. */
+    removeLocalCopies: (folders: string[]) => Promise<{ removed: number; kept: number }>;
 };
 
 /** Search results drawn at once; a vault with more matches is asked to narrow the search. */
@@ -36,8 +40,9 @@ const MAX_SEARCH_ROWS = 200;
  * folder is the line `Folder/`. Hand-written patterns are kept as they are,
  * and a folder one of them leaves out is shown locked.
  *
- * Leaving a folder out never deletes it anywhere: it stays on Drive and on
- * other devices, and the files already on this device stay here, unsynced.
+ * Leaving a folder out never deletes it anywhere else. When the folder has
+ * files on this device, the user is asked whether to keep them here unsynced
+ * or to remove this device's copies.
  */
 export class VaultFolderModal extends Modal {
     // Not `selection`: Obsidian's Modal keeps the editor selection under that
@@ -81,6 +86,8 @@ export class VaultFolderModal extends Modal {
     override onClose(): void {
         this.contentEl.empty();
     }
+
+    // -- step one: the tree ------------------------------------------------
 
     private showPicker(): void {
         const { contentEl } = this;
@@ -289,10 +296,56 @@ export class VaultFolderModal extends Modal {
         if (this.busy || !this.changed()) {
             return;
         }
-        void this.apply();
+        const leaving = this.newlyExcluded();
+        const local = excludedTotals(leaving, this.totals);
+        if (local.files > 0 && this.options.canRemove) {
+            this.showLocalCopies(leaving, local);
+            return;
+        }
+        void this.apply([]);
     }
 
-    private async apply(): Promise<void> {
+    // -- step two: what happens to the copies on this device -----------------
+
+    private showLocalCopies(leaving: string[], local: FolderTotals): void {
+        const { contentEl } = this;
+        contentEl.empty();
+        this.saveButton = null;
+        this.resetButton = null;
+        this.setTitle('Keep the copies on this device?');
+
+        const files = `${local.files.toLocaleString('en-US')} file${local.files === 1 ? '' : 's'}`;
+        const names = leaving.length <= 3 ? leaving.join(', ') : `${leaving.slice(0, 3).join(', ')} and ${leaving.length - 3} more`;
+        contentEl.createEl('p', {
+            text: `${names}: ${files}, ${formatBytes(local.bytes)} on this device. They will stop syncing here.`,
+        });
+        contentEl.createEl('p', {
+            text: 'Either way, nothing is deleted on Proton Drive or on your other devices.',
+        });
+        contentEl.createEl('p', {
+            cls: 'proton-sdk-sync-muted',
+            text:
+                'A file changed here that Drive does not have yet is kept. Removed files go where Obsidian puts ' +
+                'deleted files; if that is this vault’s .trash folder, empty it to free the space.',
+        });
+
+        new Setting(contentEl)
+            .addButton((button) => button.setButtonText('Back').onClick(() => this.showPicker()))
+            .addButton((button) =>
+                button
+                    .setButtonText('Remove from this device')
+                    .setDestructive()
+                    .onClick(() => void this.apply(leaving)),
+            )
+            .addButton((button) =>
+                button
+                    .setButtonText('Keep on this device')
+                    .setCta()
+                    .onClick(() => void this.apply([])),
+            );
+    }
+
+    private async apply(removeFrom: string[]): Promise<void> {
         if (this.busy) {
             return;
         }
@@ -309,8 +362,16 @@ export class VaultFolderModal extends Modal {
             }
             await this.options.save(patterns);
             let message = describeSkipped(excludedTotals(excluded, this.totals));
-            if (excludedTotals(this.newlyExcluded(), this.totals).files > 0) {
+            if (removeFrom.length === 0 && excludedTotals(this.newlyExcluded(), this.totals).files > 0) {
                 message += ' Files already on this device stay here, unsynced.';
+            }
+            if (removeFrom.length > 0) {
+                const { removed, kept } = await this.options.removeLocalCopies(removeFrom);
+                message =
+                    `Removed ${removed.toLocaleString('en-US')} file${removed === 1 ? '' : 's'} from this device.` +
+                    (kept > 0
+                        ? ` Kept ${kept.toLocaleString('en-US')} that ${kept === 1 ? 'is' : 'are'} not on Drive as ${kept === 1 ? 'it is' : 'they are'} here.`
+                        : '');
             }
             new Notice(message);
             this.close();
